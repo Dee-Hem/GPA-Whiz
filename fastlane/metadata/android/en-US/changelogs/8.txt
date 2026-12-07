@@ -1,0 +1,5 @@
+New in 1.2.2:
+- Bump version code and version name to 8 and 1.2.2
+- Keep the keystore path out of job-level env
+- Release bumped versions as a GitHub Release for F-Droid
+- Add combined CGPA and grade distribution PDF report
