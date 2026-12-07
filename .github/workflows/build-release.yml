@@ -1,17 +1,49 @@
 name: Build Release APK
 
+# Builds the signed release APK for a bumped version and publishes it as a
+# GitHub Release (tag + app-release.apk + app-release.apk.sha256) so the
+# F-Droid update bot and F-Droid's reproducible-build verification can use the
+# exact upstream artefact.
 on:
   workflow_dispatch:      # lets you trigger it manually from the Actions tab
   push:
-    branches: [ main ]    # also runs automatically on push to main; remove this if you only want manual runs
+    branches: [ main ]    # runs automatically on push to main
+
+permissions:
+  contents: write         # needed to push the changelog commit, tags and releases
+
+# Two releases must never run at the same time.
+concurrency:
+  group: gpa-whiz-release
+  cancel-in-progress: false
 
 jobs:
-  build:
+  release:
+    name: Build, sign and publish release
     runs-on: ubuntu-latest
+
+    # Never build for pull requests or other branches (the trigger above already
+    # restricts this, the check is a second guard), and skip the follow-up run
+    # caused by the changelog commit this workflow itself pushes.
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main') &&
+      (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
+
+    env:
+      APK_PATH: app/build/outputs/apk/release/app-release.apk
+      KEYSTORE_FILE: ${{ runner.temp }}/release-keystore/my-upload-key.jks
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0      # full history + tags are required for version checks and changelog generation
+
+      - name: Set git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -19,21 +51,311 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      # ---------------------------------------------------------------------
+      # Version discovery / version-bump validation
+      # ---------------------------------------------------------------------
+      - name: Read version and previous release tag
+        id: ver
+        run: |
+          set -euo pipefail
+
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+
+          if [ -z "${VERSION_NAME:-}" ] || [ -z "${VERSION_CODE:-}" ]; then
+            echo "::error::Could not read versionName/versionCode from app/build.gradle.kts"
+            exit 1
+          fi
+
+          TAG="v${VERSION_NAME}"
+          echo "Current version: ${VERSION_NAME} (versionCode ${VERSION_CODE}), tag ${TAG}"
+
+          # Previous release tag = newest existing v* tag other than this version's tag.
+          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | grep -vx -- "${TAG}" | head -n 1 || true)
+          PREV_CODE=""
+          if [ -n "${PREV_TAG}" ]; then
+            PREV_CODE=$(git show "${PREV_TAG}:app/build.gradle.kts" \
+              | sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1 || true)
+            echo "Previous release tag: ${PREV_TAG} (versionCode ${PREV_CODE:-unknown})"
+          else
+            echo "No previous v* tag found; this will be the first tagged release."
+          fi
+
+          # Already released? Then skip cleanly instead of failing.
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::notice::Tag ${TAG} already exists - version ${VERSION_NAME} was already released. Skipping."
+            {
+              echo "version=${VERSION_NAME}"
+              echo "code=${VERSION_CODE}"
+              echo "tag=${TAG}"
+              echo "prev_tag=${PREV_TAG}"
+              echo "prev_code=${PREV_CODE}"
+              echo "skip=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # New tag -> the versionCode must have been bumped relative to the
+          # previous release tag.
+          if [ -n "${PREV_CODE}" ] && [ "${VERSION_CODE}" -le "${PREV_CODE}" ]; then
+            echo "::error::versionCode ${VERSION_CODE} is not greater than ${PREV_CODE} (the versionCode at tag ${PREV_TAG}). Bump versionCode in app/build.gradle.kts before releasing."
+            exit 1
+          fi
+
+          {
+            echo "version=${VERSION_NAME}"
+            echo "code=${VERSION_CODE}"
+            echo "tag=${TAG}"
+            echo "prev_tag=${PREV_TAG}"
+            echo "prev_code=${PREV_CODE}"
+            echo "skip=false"
+          } >> "$GITHUB_OUTPUT"
+
+      # ---------------------------------------------------------------------
+      # Fastlane changelog (needed by F-Droid for the "What's new" section)
+      # ---------------------------------------------------------------------
+      - name: Ensure fastlane changelog for this versionCode
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          VERSION_NAME: ${{ steps.ver.outputs.version }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          PREV_TAG: ${{ steps.ver.outputs.prev_tag }}
+        run: |
+          set -euo pipefail
+
+          CL_DIR="fastlane/metadata/android/en-US/changelogs"
+          CL_FILE="${CL_DIR}/${VERSION_CODE}.txt"
+
+          if [ -f "${CL_FILE}" ]; then
+            echo "Changelog ${CL_FILE} already exists; leaving it untouched."
+            exit 0
+          fi
+
+          mkdir -p "${CL_DIR}"
+
+          # Up to 8 lines (heading + 7 subjects), about 500 bytes max, no [skip ci].
+          if [ -n "${PREV_TAG}" ]; then
+            RANGE="${PREV_TAG}..HEAD"
+          else
+            RANGE="-n 20 HEAD"
+          fi
+
+          # shellcheck disable=SC2086
+          git log --no-merges --pretty=format:'%s' ${RANGE} | awk -v ver="${VERSION_NAME}" '
+            BEGIN { print "New in " ver ":"; n = 0; total = 12 }
+            {
+              line = $0
+              gsub(/^[[:space:]]+/, "", line)
+              gsub(/[[:space:]]+$/, "", line)
+              if (line == "") next
+              if (line ~ /\[skip ci\]/) next
+              if (seen[line]++) next
+              line = substr(line, 1, 90)
+              if (n >= 7) next
+              if (total + length(line) + 3 > 490) next
+              print "- " line
+              n++
+              total += length(line) + 3
+            }' > "${CL_FILE}"
+
+          if [ ! -s "${CL_FILE}" ]; then
+            echo "New in ${VERSION_NAME}:" > "${CL_FILE}"
+          fi
+
+          echo "Created ${CL_FILE}:"
+          cat "${CL_FILE}"
+
+          git add "${CL_FILE}"
+          git commit -m "Add changelog for ${VERSION_NAME} [skip ci]"
+          git push origin HEAD:main
+
+      # ---------------------------------------------------------------------
+      # Reproducible signed release build
+      # ---------------------------------------------------------------------
+      - name: Decode keystore
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$(dirname "${KEYSTORE_FILE}")"
+          printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+          test -s "${KEYSTORE_FILE}"
+
       - name: Grant execute permission for gradlew
+        if: steps.ver.outputs.skip != 'true'
         run: chmod +x gradlew
 
-      - name: Decode keystore
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
-
       - name: Build release APK
+        if: steps.ver.outputs.skip != 'true'
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          KEYSTORE_PATH: ${{ env.KEYSTORE_FILE }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleRelease --no-daemon
+
+      # ---------------------------------------------------------------------
+      # APK verification (name + signature) and checksum
+      # ---------------------------------------------------------------------
+      - name: Verify APK and fingerprint
+        id: apk
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+
+          if [ ! -f "${APK_PATH}" ]; then
+            echo "::error::Expected ${APK_PATH} was not produced. Release APKs found:"
+            find app/build/outputs/apk -type f -name '*.apk' -print || true
+            exit 1
+          fi
+
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "${ANDROID_SDK}" ] || [ ! -d "${ANDROID_SDK}/build-tools" ]; then
+            echo "::error::No Android SDK build-tools found (ANDROID_HOME=${ANDROID_SDK})."
+            exit 1
+          fi
+
+          BUILD_TOOLS_VERSION=$(ls -1 "${ANDROID_SDK}/build-tools" | sort -V | tail -n 1)
+          APKSIGNER="${ANDROID_SDK}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          echo "Using apksigner ${BUILD_TOOLS_VERSION}"
+
+          if ! "${APKSIGNER}" verify --print-certs "${APK_PATH}" | tee apksigner-output.txt; then
+            echo "::error::${APK_PATH} is not signed correctly."
+            exit 1
+          fi
+
+          SHA256_FINGERPRINT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' apksigner-output.txt | head -n 1)
+          if [ -z "${SHA256_FINGERPRINT}" ]; then
+            echo "::error::Could not read the signing certificate SHA-256 fingerprint - the APK may be unsigned."
+            exit 1
+          fi
+          rm -f apksigner-output.txt
+
+          APK_SHA256=$(sha256sum "${APK_PATH}" | cut -d' ' -f1)
+          printf '%s  %s\n' "${APK_SHA256}" "app-release.apk" > "${APK_PATH}.sha256"
+
+          echo "APK: ${APK_PATH}"
+          echo "APK SHA-256: ${APK_SHA256}"
+          echo "Signing certificate SHA-256: ${SHA256_FINGERPRINT}"
+
+          {
+            echo "fingerprint=${SHA256_FINGERPRINT}"
+            echo "apk_sha256=${APK_SHA256}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
+        if: steps.ver.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: gpa-whiz-release-apk
           path: app/build/outputs/apk/release/app-release.apk
+
+      # ---------------------------------------------------------------------
+      # Tag (only after a successful build) and GitHub Release
+      # ---------------------------------------------------------------------
+      - name: Create and push annotated tag
+        id: tag
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION_NAME: ${{ steps.ver.outputs.version }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::notice::Tag ${TAG} already exists; leaving it unchanged."
+          else
+            git tag -a "${TAG}" -m "GPA Whiz ${VERSION_NAME} (versionCode ${VERSION_CODE})" HEAD
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Create GitHub Release
+        id: release
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION_NAME: ${{ steps.ver.outputs.version }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          PREV_TAG: ${{ steps.ver.outputs.prev_tag }}
+        run: |
+          set -euo pipefail
+
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "## GPA Whiz ${VERSION_NAME}"
+            echo ""
+            echo "- **versionName:** ${VERSION_NAME}"
+            echo "- **versionCode:** ${VERSION_CODE}"
+            echo ""
+            echo "### Changes"
+            echo ""
+            if [ -n "${PREV_TAG}" ]; then
+              RANGE="${PREV_TAG}..HEAD"
+            else
+              RANGE="-n 20 HEAD"
+            fi
+            # shellcheck disable=SC2086
+            git log --no-merges --pretty=format:'- %s' ${RANGE} | grep -vF '[skip ci]' || true
+            echo ""
+            echo "### Verification"
+            echo ""
+            echo "- \`app-release.apk\` SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`"
+            echo "- Signing certificate SHA-256: \`${{ steps.apk.outputs.fingerprint }}\`"
+          } > "${NOTES_FILE}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            if gh release view "${TAG}" --json assets --jq '.assets[].name' | grep -qx 'app-release.apk'; then
+              echo "::notice::Release ${TAG} already has app-release.apk - leaving it untouched (F-Droid verifies against it)."
+            else
+              echo "::warning::Release ${TAG} exists without app-release.apk; not overwriting the release."
+            fi
+          else
+            gh release create "${TAG}" \
+              --title "GPA Whiz ${VERSION_NAME}" \
+              --notes-file "${NOTES_FILE}" \
+              --verify-tag \
+              "app/build/outputs/apk/release/app-release.apk" \
+              "app/build/outputs/apk/release/app-release.apk.sha256"
+          fi
+
+      # ---------------------------------------------------------------------
+      # Cleanup + summary (always)
+      # ---------------------------------------------------------------------
+      - name: Delete keystore
+        if: always()
+        run: |
+          rm -f "${KEYSTORE_FILE}" || true
+          rmdir "$(dirname "${KEYSTORE_FILE}")" 2>/dev/null || true
+
+      - name: Job summary
+        if: always()
+        env:
+          REPO: ${{ github.repository }}
+          SKIP: ${{ steps.ver.outputs.skip }}
+          RESULT: ${{ steps.ver.outputs.skip == 'true' && 'skipped (tag already exists)' || (steps.release.outcome == 'success' && 'released' || 'not released') }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          VERSION_CODE="${{ steps.ver.outputs.code }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          PREV_TAG="${{ steps.ver.outputs.prev_tag }}"
+          FINGERPRINT="${{ steps.apk.outputs.fingerprint }}"
+
+          {
+            echo "## GPA Whiz release build"
+            echo ""
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| versionName | ${VERSION:-unknown} |"
+            echo "| versionCode | ${VERSION_CODE:-unknown} |"
+            echo "| Previous tag | ${PREV_TAG:-none} |"
+            echo "| Result | ${RESULT} |"
+            echo "| Tag | ${TAG:-n/a} |"
+            if [ -n "${TAG}" ] && [ "${SKIP}" != "true" ]; then
+              echo "| Release | https://github.com/${REPO}/releases/tag/${TAG} |"
+              echo "| APK download | https://github.com/${REPO}/releases/download/${TAG}/app-release.apk |"
+            fi
+            echo "| Signing cert SHA-256 | ${FINGERPRINT:-n/a} |"
+          } >> "$GITHUB_STEP_SUMMARY"
