@@ -153,27 +153,68 @@ object OfficialTranscriptPdfGenerator {
         tracker.canvas.drawRoundRect(statsRect, 14f, 14f, Paint().apply { color = colorBorderLight; style = Paint.Style.STROKE; strokeWidth = 1f })
         
         val colWidth = statsRect.width() / 4f
-        
+        val cellPad = 18f
+        val cellInsetRight = 8f
+
+        // Separate, immutable paints per cell so one cell cannot restyle the next.
+        val paintCellLabel = Paint(paintLabel).apply { color = colorBrandBlue; textSize = 7f }
+        val paintCellCaption = Paint(paintLabel).apply { color = colorTextGrey; textSize = 7f }
+        val paintCgpaValue = Paint(paintValueBold).apply { textSize = 32f; color = colorBrandBlue }
+        val paintStatValue = Paint(paintValueBold).apply { textSize = 28f; color = Color.BLACK }
+
+        // Keeps every cell's text inside its own column and inside the card's right edge.
+        fun cellTextX(index: Int, paint: Paint, text: String): Float {
+            val cellLeft = leftMargin + index * colWidth
+            val base = cellLeft + cellPad
+            val maxX = cellLeft + colWidth - cellInsetRight
+            return if (base + paint.measureText(text) <= maxX) {
+                base
+            } else {
+                (maxX - paint.measureText(text)).coerceAtLeast(cellLeft + 4f)
+            }
+        }
+
         // Cumulative GPA
-        tracker.canvas.drawText("CUMULATIVE GPA", leftMargin + 20f, tracker.yPos + 22f, paintLabel)
-        tracker.canvas.drawText(String.format("%.2f", cgpa), leftMargin + 20f, tracker.yPos + 58f, paintValueBold.apply { textSize = 32f; color = colorBrandBlue })
-        tracker.canvas.drawText("Scale: ${student.gradingScale}", leftMargin + 20f, tracker.yPos + 74f, paintLabel.apply { color = colorTextGrey })
+        val cgpaText = String.format(Locale.US, "%.2f", cgpa)
+        val cgpaX = cellTextX(0, paintCgpaValue, cgpaText)
+        tracker.canvas.drawText("CUMULATIVE GPA", cellTextX(0, paintCellLabel, "CUMULATIVE GPA"), tracker.yPos + 22f, paintCellLabel)
+        tracker.canvas.drawText(cgpaText, cgpaX, tracker.yPos + 58f, paintCgpaValue)
+        val scaleCaption = "Scale: ${student.gradingScale}"
+        tracker.canvas.drawText(scaleCaption, cellTextX(0, paintCellCaption, scaleCaption), tracker.yPos + 74f, paintCellCaption)
 
         // Standing
-        tracker.canvas.drawText("STANDING", leftMargin + colWidth + 20f, tracker.yPos + 22f, paintLabel)
+        val standingX = leftMargin + colWidth + cellPad
+        val standingLabelText = "STANDING"
+        tracker.canvas.drawText(standingLabelText, cellTextX(1, paintCellLabel, standingLabelText), tracker.yPos + 22f, paintCellLabel)
         val classification = GpaCalcService.getClassification(cgpa, student.gradingScale)
         val pillColor = Color.parseColor(GpaCalcService.getColorForCgpa(cgpa, student.gradingScale))
-        val pillRect = RectF(leftMargin + colWidth + 20f, tracker.yPos + 38f, leftMargin + colWidth + 115f, tracker.yPos + 60f)
+        val pillTextPaint = Paint(paintCellLabel).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = 6.5f
+        }
+        val pillText = classification.uppercase()
+        val maxPillWidth = colWidth - cellPad - cellInsetRight
+        val pillWidth = (pillTextPaint.measureText(pillText) + 20f).coerceAtLeast(95f).coerceAtMost(maxPillWidth)
+        val pillRect = RectF(standingX, tracker.yPos + 38f, standingX + pillWidth, tracker.yPos + 60f)
         tracker.canvas.drawRoundRect(pillRect, 11f, 11f, Paint().apply { color = pillColor })
-        tracker.canvas.drawText(classification.uppercase(), pillRect.centerX(), pillRect.centerY() + 3.5f, paintLabel.apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; textSize = 6.5f })
+        tracker.canvas.drawText(pillText, pillRect.centerX(), pillRect.centerY() + 3.5f, pillTextPaint)
 
-        // Total Credits
-        tracker.canvas.drawText("TOTAL CREDITS", leftMargin + 2 * colWidth + 20f, tracker.yPos + 22f, paintLabel)
-        tracker.canvas.drawText("${GpaCalcService.calculateTotalUnits(allCourses)}", leftMargin + 2 * colWidth + 20f, tracker.yPos + 58f, paintValueBold.apply { textSize = 28f; color = Color.BLACK })
+        // Total credit units
+        val unitsText = "${GpaCalcService.calculateTotalUnits(allCourses)}"
+        val unitsLabel = "TOTAL CREDITS"
+        tracker.canvas.drawText(unitsLabel, cellTextX(2, paintCellLabel, unitsLabel), tracker.yPos + 22f, paintCellLabel)
+        tracker.canvas.drawText(unitsText, cellTextX(2, paintStatValue, unitsText), tracker.yPos + 58f, paintStatValue)
+        val unitsCaption = "Total units"
+        tracker.canvas.drawText(unitsCaption, cellTextX(2, paintCellCaption, unitsCaption), tracker.yPos + 74f, paintCellCaption)
 
-        // Courses
-        tracker.canvas.drawText("COURSES", leftMargin + 3 * colWidth + 20f, tracker.yPos + 22f, paintLabel)
-        tracker.canvas.drawText("${allCourses.size}", leftMargin + 3 * colWidth + 20f, tracker.yPos + 58f, paintValueBold.apply { textSize = 28f; color = Color.BLACK })
+        // Total courses
+        val coursesText = "${allCourses.size}"
+        val coursesLabel = "COURSES"
+        tracker.canvas.drawText(coursesLabel, cellTextX(3, paintCellLabel, coursesLabel), tracker.yPos + 22f, paintCellLabel)
+        tracker.canvas.drawText(coursesText, cellTextX(3, paintStatValue, coursesText), tracker.yPos + 58f, paintStatValue)
+        val coursesCaption = "Total courses"
+        tracker.canvas.drawText(coursesCaption, cellTextX(3, paintCellCaption, coursesCaption), tracker.yPos + 74f, paintCellCaption)
 
         // Dividers
         val dividerPaint = Paint().apply { color = colorBorderLight; strokeWidth = 1f }
@@ -202,11 +243,16 @@ object OfficialTranscriptPdfGenerator {
         val courseInfoPaint = Paint().apply { color = Color.BLACK; textSize = 9f; isAntiAlias = true }
         val tableHeadPaint = Paint().apply { color = colorTextGrey; textSize = 8f; typeface = typefaceBold; isAntiAlias = true }
 
+        // Distinct paints per column: mutating a shared Paint's alignment shifted later columns.
+        val tableHeadLeft = Paint(tableHeadPaint).apply { textAlign = Paint.Align.LEFT }
+        val tableHeadRight = Paint(tableHeadPaint).apply { textAlign = Paint.Align.RIGHT }
+        val tableHeadCenter = Paint(tableHeadPaint).apply { textAlign = Paint.Align.CENTER }
+
         fun drawCourseTableHeader() {
-            tracker.canvas.drawText("COURSE CODE & TITLE", leftMargin + 15f, tracker.yPos, tableHeadPaint.apply { textAlign = Paint.Align.LEFT })
-            tracker.canvas.drawText("CREDITS", rightMargin - 170f, tracker.yPos, tableHeadPaint.apply { textAlign = Paint.Align.CENTER })
-            tracker.canvas.drawText("GRADE", rightMargin - 105f, tracker.yPos, tableHeadPaint)
-            tracker.canvas.drawText("SCORE", rightMargin - 40f, tracker.yPos, tableHeadPaint)
+            tracker.canvas.drawText("COURSE CODE & TITLE", leftMargin + 15f, tracker.yPos, tableHeadLeft)
+            tracker.canvas.drawText("CREDITS", rightMargin - 175f, tracker.yPos, tableHeadRight)
+            tracker.canvas.drawText("GRADE", rightMargin - 105f, tracker.yPos, tableHeadCenter)
+            tracker.canvas.drawText("SCORE", rightMargin - 15f, tracker.yPos, tableHeadRight)
 
             tracker.yPos += 8f
             tracker.canvas.drawLine(leftMargin + 15f, tracker.yPos, rightMargin - 15f, tracker.yPos, Paint().apply { color = colorBorderLight; strokeWidth = 0.8f })
@@ -223,16 +269,18 @@ object OfficialTranscriptPdfGenerator {
             tracker.canvas.drawRoundRect(RectF(leftMargin, tracker.yPos - 22f, rightMargin, tracker.yPos + 6f), 10f, 10f, Paint().apply { color = Color.parseColor("#F8FAFC"); style = Paint.Style.FILL })
             tracker.canvas.drawRoundRect(RectF(leftMargin, tracker.yPos - 22f, rightMargin, tracker.yPos + 6f), 10f, 10f, cardBorderPaint)
             
-            tracker.canvas.drawText("${semester.name.uppercase()}", leftMargin + 15f, tracker.yPos - 4f, semHeaderPaint)
-            tracker.canvas.drawText("SEM GPA: ${String.format("%.2f", sgpa)}", rightMargin - 90f, tracker.yPos - 4f, semHeaderPaint)
+            val semGpaText = "SEM GPA: ${String.format(Locale.US, "%.2f", sgpa)}"
+            val semNameMaxWidth = (rightMargin - 15f) - (leftMargin + 15f) - semHeaderPaint.measureText(semGpaText) - 20f
+            tracker.canvas.drawText(ellipsize(semHeaderPaint, semester.name.uppercase(), semNameMaxWidth), leftMargin + 15f, tracker.yPos - 4f, semHeaderPaint)
+            tracker.canvas.drawText(semGpaText, rightMargin - 15f, tracker.yPos - 4f, Paint(semHeaderPaint).apply { textAlign = Paint.Align.RIGHT })
 
             tracker.yPos += 24f
             drawCourseTableHeader()
 
             for (course in semCourses) {
-                val courseTitleMaxWidth = 300f
+                val courseTitleMaxWidth = 290f
                 val pageBeforeBreak = tracker.currentPageNumber
-                tracker.checkAndPageBreak(55f)
+                tracker.checkAndPageBreak(80f)
                 if (tracker.currentPageNumber != pageBeforeBreak) {
                     tracker.yPos += 24f
                     drawCourseTableHeader()
@@ -242,8 +290,9 @@ object OfficialTranscriptPdfGenerator {
                 tracker.canvas.drawText(course.code, leftMargin + 15f, tracker.yPos, courseCodePaint)
                 val courseTitleY = drawWrappedText(tracker.canvas, course.title, leftMargin + 15f, tracker.yPos + 11f, courseTitlePaint, courseTitleMaxWidth)
                 
-                tracker.canvas.drawText("${course.units}", rightMargin - 170f, tracker.yPos + 4f, courseInfoPaint.apply { textAlign = Paint.Align.CENTER; typeface = typefaceRegular })
-                tracker.canvas.drawText(formatScore(course.score.toString()), rightMargin - 40f, tracker.yPos + 4f, courseInfoPaint)
+                val courseInfoRight = Paint(courseInfoPaint).apply { textAlign = Paint.Align.RIGHT; typeface = typefaceRegular }
+                tracker.canvas.drawText("${course.units}", rightMargin - 175f, tracker.yPos + 4f, courseInfoRight)
+                tracker.canvas.drawText(formatScore(course.score.toString()), rightMargin - 15f, tracker.yPos + 4f, courseInfoRight)
                 
                 val isAwaiting = course.grade.equals("Awaiting Grade", ignoreCase = true) || course.grade.uppercase() == "AR"
                 val gColor = when {
@@ -290,6 +339,16 @@ object OfficialTranscriptPdfGenerator {
 
     internal fun formatScore(score: String?): String =
         score?.takeIf { it.isNotBlank() } ?: "-"
+
+    private fun ellipsize(paint: Paint, text: String, maxWidth: Float): String {
+        if (maxWidth <= 0f || paint.measureText(text) <= maxWidth) return text
+        val suffix = "..."
+        var end = text.length
+        while (end > 0 && paint.measureText(text.substring(0, end) + suffix) > maxWidth) {
+            end--
+        }
+        return if (end <= 0) suffix else text.substring(0, end).trimEnd() + suffix
+    }
 
     private fun drawWrappedText(canvas: Canvas, text: String, x: Float, y: Float, paint: Paint, maxWidth: Float): Float {
         val words = text.split(" ")

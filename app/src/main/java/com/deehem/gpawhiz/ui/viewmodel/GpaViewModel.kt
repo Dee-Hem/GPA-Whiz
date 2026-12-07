@@ -10,6 +10,7 @@ import com.deehem.gpawhiz.service.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.OutputStream
 
 class GpaViewModel(application: Application) : AndroidViewModel(application) {
@@ -697,6 +698,44 @@ class GpaViewModel(application: Application) : AndroidViewModel(application) {
             _uiMessage.value = "Transcript PDF compiled successfully."
         } catch (e: Exception) {
             _uiMessage.value = "PDF Export failed: ${e.message}"
+        }
+    }
+
+    /**
+     * Builds the combined progress report PDF on a background thread. The stream is
+     * always closed and the result is reported back on the main thread.
+     */
+    fun exportProgressReportPdf(
+        outputStream: OutputStream,
+        onComplete: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        val student = studentProfile.value
+        val semesterList = semesters.value
+        val courseList = courses.value
+        viewModelScope.launch(Dispatchers.IO) {
+            var success = false
+            var message = "Progress report export failed."
+            try {
+                ProgressReportPdfGenerator.generate(
+                    student = student,
+                    semesters = semesterList,
+                    allCourses = courseList,
+                    outputStream = outputStream
+                )
+                success = true
+                message = "Progress report saved as PDF."
+            } catch (e: Exception) {
+                message = "Progress report export failed: ${e.message}"
+            } finally {
+                try {
+                    outputStream.close()
+                } catch (_: Exception) {
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _uiMessage.value = message
+                onComplete(success, message)
+            }
         }
     }
 

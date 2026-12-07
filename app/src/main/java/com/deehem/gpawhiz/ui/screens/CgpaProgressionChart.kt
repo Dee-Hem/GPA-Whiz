@@ -13,10 +13,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -45,6 +47,8 @@ fun CgpaProgressionChartCard(
     courses: List<Course>,
     targetCgpa: Double,
     gradingScale: Double,
+    onDownloadProgressReport: (() -> Unit)? = null,
+    isDownloadEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // 1. Compute cumulative GPA (CGPA) after each completed semester
@@ -150,18 +154,44 @@ fun CgpaProgressionChartCard(
                     }
                 }
 
-                if (targetCgpa > 0.0) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-                    ) {
-                        Text(
-                            text = "Goal: %.2f".format(targetCgpa),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (targetCgpa > 0.0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                        ) {
+                            Text(
+                                text = "Goal: %.2f".format(targetCgpa),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (onDownloadProgressReport != null) {
+                        IconButton(
+                            onClick = onDownloadProgressReport,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .alpha(if (isDownloadEnabled) 1f else 0.45f)
+                                .testTag("download_progress_report_chart")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = if (isDownloadEnabled) {
+                                    "Download progress report PDF"
+                                } else {
+                                    "Download progress report PDF (add semester grades first)"
+                                },
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
                 }
             }

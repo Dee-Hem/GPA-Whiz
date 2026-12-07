@@ -1,5 +1,8 @@
 package com.deehem.gpawhiz.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedVisibility
@@ -34,6 +37,10 @@ import com.deehem.gpawhiz.data.StudentProfile
 import com.deehem.gpawhiz.service.AcademicCalendarLayout
 import com.deehem.gpawhiz.service.GpaCalcService
 import com.deehem.gpawhiz.ui.viewmodel.GpaViewModel
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private fun academicPeriodDisplayName(type: String): String = when (type) {
     "CA_TEST" -> "CA / Test"
@@ -141,6 +148,78 @@ fun DashboardScreen(
 
     // Toggle for Profile Editing
     var isEditingProfile by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    var isExportingProgressReport by remember { mutableStateOf(false) }
+    val hasProgressReportData = remember(semesters, courses) {
+        semesters.any { sem ->
+            courses.any { course ->
+                course.semesterId == sem.id &&
+                    !course.grade.equals("Awaiting Grade", ignoreCase = true) &&
+                    course.grade.uppercase() != "AR"
+            }
+        }
+    }
+
+    // Same SAF CreateDocument flow the transcript and timetable exports already use.
+    val progressReportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri == null) {
+            isExportingProgressReport = false
+        } else {
+            try {
+                val outputStream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IOException("Could not open the selected file for writing.")
+                isExportingProgressReport = true
+                viewModel.exportProgressReportPdf(outputStream) { success, message ->
+                    isExportingProgressReport = false
+                    Toast.makeText(
+                        context,
+                        message,
+                        if (success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                isExportingProgressReport = false
+                Toast.makeText(
+                    context,
+                    "Progress report export failed: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    val requestProgressReportExport: () -> Unit = {
+        if (!hasProgressReportData) {
+            Toast.makeText(
+                context,
+                "Add semester grades first to generate a progress report.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            progressReportLauncher.launch("GPA_Whiz_Progress_Report_$stamp.pdf")
+        }
+    }
+
+    if (isExportingProgressReport) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Generating progress report") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                    Text("Drawing charts and tables...")
+                }
+            },
+            confirmButton = {}
+        )
+    }
 
     Column(
         modifier = modifier
@@ -455,6 +534,8 @@ fun DashboardScreen(
             courses = courses,
             targetCgpa = profile.targetCgpa,
             gradingScale = profile.gradingScale,
+            onDownloadProgressReport = requestProgressReportExport,
+            isDownloadEnabled = hasProgressReportData,
             modifier = Modifier.fillMaxWidth().testTag("cgpa_progression_chart_card")
         )
 
@@ -463,6 +544,8 @@ fun DashboardScreen(
             semesters = semesters,
             courses = courses,
             gradingScale = profile.gradingScale,
+            onDownloadProgressReport = requestProgressReportExport,
+            isDownloadEnabled = hasProgressReportData,
             modifier = Modifier.fillMaxWidth()
         )
 

@@ -9,10 +9,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,6 +54,8 @@ fun GradeDistributionDonutChartCard(
     semesters: List<Semester>,
     courses: List<Course>,
     gradingScale: Double,
+    onDownloadProgressReport: (() -> Unit)? = null,
+    isDownloadEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf<GradeDistributionFilter>(GradeDistributionFilter.WholeProgram) }
@@ -206,9 +210,34 @@ fun GradeDistributionDonutChartCard(
                     }
                 }
 
-                // Filter Dropdown Anchor
-                Box {
-                    Surface(
+                // Filter Dropdown Anchor + progress report download
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (onDownloadProgressReport != null) {
+                        IconButton(
+                            onClick = onDownloadProgressReport,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .alpha(if (isDownloadEnabled) 1f else 0.45f)
+                                .testTag("download_progress_report_donut")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = if (isDownloadEnabled) {
+                                    "Download progress report PDF"
+                                } else {
+                                    "Download progress report PDF (add semester grades first)"
+                                },
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+
+                    Box {
+                        Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
@@ -235,39 +264,40 @@ fun GradeDistributionDonutChartCard(
                         }
                     }
 
-                    DropdownMenu(
-                        expanded = filterMenuExpanded,
-                        onDismissRequest = { filterMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Whole Program", fontWeight = if (selectedFilter is GradeDistributionFilter.WholeProgram) FontWeight.Bold else FontWeight.Normal) },
-                            onClick = {
-                                selectedFilter = GradeDistributionFilter.WholeProgram
-                                filterMenuExpanded = false
-                            }
-                        )
-
-                        HorizontalDivider()
-                        standardLevels.forEach { lvl ->
+                        DropdownMenu(
+                            expanded = filterMenuExpanded,
+                            onDismissRequest = { filterMenuExpanded = false }
+                        ) {
                             DropdownMenuItem(
-                                text = { Text("Level: $lvl") },
+                                text = { Text("Whole Program", fontWeight = if (selectedFilter is GradeDistributionFilter.WholeProgram) FontWeight.Bold else FontWeight.Normal) },
                                 onClick = {
-                                    selectedFilter = GradeDistributionFilter.ByLevel(lvl)
+                                    selectedFilter = GradeDistributionFilter.WholeProgram
                                     filterMenuExpanded = false
                                 }
                             )
-                        }
 
-                        if (semesters.isNotEmpty()) {
                             HorizontalDivider()
-                            semesters.forEach { sem ->
+                            standardLevels.forEach { lvl ->
                                 DropdownMenuItem(
-                                    text = { Text(sem.name) },
+                                    text = { Text("Level: $lvl") },
                                     onClick = {
-                                        selectedFilter = GradeDistributionFilter.BySemester(sem.id, sem.name)
+                                        selectedFilter = GradeDistributionFilter.ByLevel(lvl)
                                         filterMenuExpanded = false
                                     }
                                 )
+                            }
+
+                            if (semesters.isNotEmpty()) {
+                                HorizontalDivider()
+                                semesters.forEach { sem ->
+                                    DropdownMenuItem(
+                                        text = { Text(sem.name) },
+                                        onClick = {
+                                            selectedFilter = GradeDistributionFilter.BySemester(sem.id, sem.name)
+                                            filterMenuExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
