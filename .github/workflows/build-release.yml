@@ -32,7 +32,6 @@ jobs:
 
     env:
       APK_PATH: app/build/outputs/apk/release/app-release.apk
-      KEYSTORE_FILE: ${{ runner.temp }}/release-keystore/my-upload-key.jks
 
     steps:
       - name: Checkout code
@@ -179,6 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore/my-upload-key.jks"
           mkdir -p "$(dirname "${KEYSTORE_FILE}")"
           printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
           test -s "${KEYSTORE_FILE}"
@@ -190,10 +190,11 @@ jobs:
       - name: Build release APK
         if: steps.ver.outputs.skip != 'true'
         env:
-          KEYSTORE_PATH: ${{ env.KEYSTORE_FILE }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/release-keystore/my-upload-key.jks" ./gradlew assembleRelease --no-daemon
 
       # ---------------------------------------------------------------------
       # APK verification (name + signature) and checksum
@@ -326,6 +327,7 @@ jobs:
       - name: Delete keystore
         if: always()
         run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore/my-upload-key.jks"
           rm -f "${KEYSTORE_FILE}" || true
           rmdir "$(dirname "${KEYSTORE_FILE}")" 2>/dev/null || true
 
